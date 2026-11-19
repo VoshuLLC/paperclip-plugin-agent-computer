@@ -1,8 +1,8 @@
 diff --git a/agent-computer/Dockerfile b/agent-computer/Dockerfile
-index f706ec8..e9baeca 100644
+index 877892b..2630857 100644
 --- a/agent-computer/Dockerfile
 +++ b/agent-computer/Dockerfile
-@@ -41,6 +41,8 @@ RUN mkdir -p /workspace
+@@ -88,6 +88,8 @@ RUN mkdir -p /workspace
  ENV WORKSPACE_DIR=/workspace
  
  ENV PORT=4100
@@ -12,7 +12,7 @@ index f706ec8..e9baeca 100644
  # Readiness is exposed through Docker health so the supervisor need not know the network route.
  HEALTHCHECK --interval=2s --timeout=3s --start-period=2s --retries=30 \
 diff --git a/agent-computer/src/aria-snapshot.ts b/agent-computer/src/aria-snapshot.ts
-index 037ba14..72ee220 100644
+index 28d4db4..6f611e5 100644
 --- a/agent-computer/src/aria-snapshot.ts
 +++ b/agent-computer/src/aria-snapshot.ts
 @@ -67,6 +67,7 @@ const CHECKABLE_ROLES = new Set([
@@ -23,7 +23,7 @@ index 037ba14..72ee220 100644
    role: string;
    name: string;
    /** Present for form controls, so the Bot can tell an empty field from a filled one. */
-@@ -266,6 +267,34 @@ function optionsOf(
+@@ -339,6 +340,34 @@ function optionsOf(
    return options.length ? { options, selected } : null;
  }
  
@@ -55,52 +55,60 @@ index 037ba14..72ee220 100644
 +    name: near ? `(${descriptor.role}) after "${near}"` : `(${descriptor.role})`,
 +  };
 +}
- /** Turn an aria snapshot into the flat element list the tool contract publishes. */
- export function parseAriaSnapshot(yaml: string): {
-   elements: SnapshotElement[];
-@@ -291,35 +320,51 @@ export function parseAriaSnapshot(yaml: string): {
+ /**
+  * Turn an aria snapshot into the flat element list the tool contract publishes.
+  *
+@@ -371,44 +400,60 @@ export function parseAriaSnapshot(
      return { elements: [], truncated: false };
    }
  
--  /** Depth first: the tree nests by containment, and a flat list is what a Bot acts on. */
--  const walk = (node: unknown): void => {
 +  /** Clickables without a role, appended after the real controls so they never crowd a form out. */
 +  const clickables: SnapshotElement[] = [];
 +  /** The last accessible name seen in document order, to describe an unnamed icon by what precedes it. */
 +  let lastText = "";
-+  /**
-+   * Depth first: the tree nests by containment, and a flat list is what a Bot acts on.
+   /**
+    * Depth first: the tree nests by containment, and a flat list is what a Bot acts on.
+    *
+    * `base` is what links here resolve against: the page's, until the walk enters an `iframe` entry,
+    * and none below one. Told by the tree, not by the ref: Playwright prefixes refs with a frame
+    * counter (`f9e182`) that is not zero for every top page, so a prefix does not mean a frame.
 +   * `covered` is true below an element already listed: its children inherit the pointer cursor, and
 +   * listing every nested `div` of one clickable row would bury the list in duplicates.
-+   */
-+  const walk = (node: unknown, covered: boolean): void => {
+    */
+-  const walk = (node: unknown, base: string | undefined): void => {
++  const walk = (node: unknown, base: string | undefined, covered: boolean): void => {
      if (truncated) return;
 -
      if (Array.isArray(node)) {
--      for (const child of node) walk(child);
-+      for (const child of node) walk(child, covered);
+-      for (const child of node) walk(child, base);
++      for (const child of node) walk(child, base, covered);
        return;
      }
 -
-+    const visit = (key: string, value: unknown): boolean => {
++    const visit = (
++      key: string,
++      value: unknown,
++    ): { listed: boolean; role?: string } => {
 +      const descriptor = parseDescriptor(key);
-+      if (!descriptor) return false;
++      if (!descriptor) return { listed: false };
 +      const nearby = lastText;
 +      if (descriptor.name.trim()) lastText = descriptor.name.trim();
-+      const element = toElement(descriptor, value);
++      const element = toElement(descriptor, value, base);
 +      if (element) {
 +        push(element);
-+        return true;
++        return { listed: true, role: descriptor.role };
 +      }
-+      if (covered) return false;
++      if (covered) return { listed: false, role: descriptor.role };
 +      const clickable = toClickable(descriptor, nearby);
 +      if (clickable) clickables.push(clickable);
-+      return clickable !== null;
++      return { listed: clickable !== null, role: descriptor.role };
 +    };
      if (typeof node === "string") {
        // An entry with no value: `- button "Submit order" [ref=e44]`.
 -      const descriptor = parseDescriptor(node);
--      const element = descriptor ? toElement(descriptor, undefined) : null;
+-      const element = descriptor
+-        ? toElement(descriptor, undefined, base)
+-        : null;
 -      if (element) push(element);
 +      visit(node, undefined);
        return;
@@ -109,36 +117,28 @@ index 037ba14..72ee220 100644
      if (node && typeof node === "object") {
        for (const [key, value] of Object.entries(node)) {
 -        const descriptor = parseDescriptor(key);
--        const element = descriptor ? toElement(descriptor, value) : null;
+-        const element = descriptor ? toElement(descriptor, value, base) : null;
 -        if (element) push(element);
-+        const listed = visit(key, value);
++        const { listed, role } = visit(key, value);
          // Descend regardless of whether this entry was actionable: a `group "Pizza Size"` is not, and
          // its radios are.
--        if (value && typeof value === "object") walk(value);
-+        if (value && typeof value === "object") walk(value, covered || listed);
+         if (value && typeof value === "object")
+-          walk(value, descriptor?.role === "iframe" ? undefined : base);
++          walk(value, role === "iframe" ? undefined : base, covered || listed);
        }
      }
    };
--
--  walk(tree);
-+  walk(tree, false);
+ 
+-  walk(tree, baseUrl);
++  walk(tree, baseUrl, false);
 +  for (const clickable of clickables) push(clickable);
    return { elements, truncated };
  }
 diff --git a/agent-computer/src/egress.ts b/agent-computer/src/egress.ts
-index bd651d3..44c78fe 100644
+index ff0d0eb..1123153 100644
 --- a/agent-computer/src/egress.ts
 +++ b/agent-computer/src/egress.ts
-@@ -55,6 +55,8 @@ export function egressFor(
-    * configured upstream itself, so the per-Bot address the far side sees is unchanged.
-    */
-   if (filter) {
-+    const own = filter.botPorts.get(botId);
-+    if (own) return { server: `http://127.0.0.1:${own.port}` };
-     return {
-       server: `http://127.0.0.1:${filter.port}`,
-       username: botId,
-@@ -65,10 +67,23 @@ export function egressFor(
+@@ -68,10 +68,23 @@ export function egressFor(
  }
  
  /** The configured upstream proxy for a Bot, ignoring the filter. */
@@ -162,7 +162,7 @@ index bd651d3..44c78fe 100644
    const raw = env[egressVariableFor(botId)] ?? env.EGRESS_PROXY_DEFAULT;
    if (!raw?.trim()) return null;
    return splitProxyCredentials(raw);
-@@ -371,6 +386,25 @@ const alwaysDenied = new BlockList();
+@@ -393,6 +406,30 @@ const alwaysDenied = new BlockList();
  for (const [address, prefix, family] of ALWAYS_DENIED)
    alwaysDenied.addSubnet(address, prefix, family);
  
@@ -184,118 +184,31 @@ index bd651d3..44c78fe 100644
 +if (process.env.EGRESS_BLOCK_PRIVATE === "on")
 +  for (const [address, prefix, family] of PRIVATE_NETWORK)
 +    alwaysDenied.addSubnet(address, prefix, family);
++/** What a refused always-denied address is called, private network included when it is blocked. */
++const deniedKind = () =>
++  process.env.EGRESS_BLOCK_PRIVATE === "on"
++    ? "a private-network, cloud metadata or link-local"
++    : "a cloud metadata or link-local";
 +
  /** The NAT64 well-known prefix. On a network with a NAT64 gateway it reaches the IPv4 address in its last 32 bits. */
  const nat64 = new BlockList();
  nat64.addSubnet("64:ff9b::", 96, "ipv6");
-@@ -428,7 +462,7 @@ export function egressDecision(
-   if (denied !== undefined) {
-     return {
-       allowed: false,
--      reason: `${host} is a cloud metadata or link-local address, which no Bot may reach.`,
-+      reason: `${host} is ${process.env.EGRESS_BLOCK_PRIVATE === "on" ? "a private-network, cloud metadata or link-local" : "a cloud metadata or link-local"} address, which no Bot may reach.`,
-     };
-   }
-   if (policy.mode === "allow_all") {
-@@ -487,7 +521,15 @@ export function needsResolution(policy: EgressPolicy, host: string): boolean {
- 
- /* --------------------------------- the filter on the computer --------------------------------- */
- 
--type RunningFilter = { port: number; secret: string; server: Server };
-+type RunningFilter = {
-+  port: number;
-+  secret: string;
-+  server: Server;
-+  /** Builds a listener for one Bot, identified by the port instead of proxy credentials. */
-+  serve: (fixedBot?: string) => Server;
-+  /** Each browser's own port. See `egressPortFor`. */
-+  botPorts: Map<string, { port: number; server: Server }>;
-+};
- let filter: RunningFilter | null = null;
- const policies = new Map<string, EgressPolicy>();
- let policyRequired = true;
-@@ -819,6 +861,7 @@ export async function startEgressFilter(
-   }
-   const secret = randomBytes(24).toString("base64url");
- 
-+  const serve = (fixedBot?: string): Server => {
-   const server = createServer(async (request, response) => {
-     // A plain-HTTP request through a proxy names the absolute URL.
-     let target: URL;
-@@ -828,7 +871,7 @@ export async function startEgressFilter(
-       response.writeHead(400).end("A proxy request names an absolute URL.");
-       return;
-     }
--    const botId = botFromProxyAuthorization(
-+    const botId = fixedBot ?? botFromProxyAuthorization(
-       request.headers["proxy-authorization"] as string | undefined,
-       secret,
-     );
-@@ -854,7 +897,7 @@ export async function startEgressFilter(
-     async (request: IncomingMessage, client: Socket, head: Buffer) => {
-       const [host = "", portText = "443"] = splitHostPort(request.url ?? "");
-       const port = Number(portText);
--      const botId = botFromProxyAuthorization(
-+      const botId = fixedBot ?? botFromProxyAuthorization(
-         request.headers["proxy-authorization"] as string | undefined,
-         secret,
-       );
-@@ -889,6 +932,9 @@ export async function startEgressFilter(
-       );
-     },
-   );
-+  return server;
-+  };
-+  const server = serve();
- 
-   await new Promise<void>((resolve, reject) => {
-     server.once("error", reject);
-@@ -896,7 +942,7 @@ export async function startEgressFilter(
-   });
-   const address = server.address();
-   const port = typeof address === "object" && address ? address.port : 0;
--  filter = { port, secret, server };
-+  filter = { port, secret, server, serve, botPorts: new Map() };
- 
-   const url = `http://127.0.0.1:${port}`;
-   if (options.forShell) shellProxy = url;
-@@ -909,10 +955,35 @@ export async function stopEgressFilter(): Promise<void> {
-   shellProxy = null;
-   policies.clear();
-   if (running) {
-+    for (const own of running.botPorts.values()) own.server.close();
-     await new Promise<void>((resolve) => running.server.close(() => resolve()));
-   }
- }
- 
-+/**
-+ * Give one Bot's browser a filter port of its own, so the browser needs no proxy credentials.
-+ *
-+ * Chromium given a proxy username and password (Playwright answers the proxy's auth through the
-+ * DevTools Fetch domain) stalls on some sites: Google search never finished loading, while the same
-+ * proxy without credentials loads it in under a second. The port names the Bot instead. It listens on
-+ * loopback inside the computer only, the same reach the shared port has.
-+ */
-+export async function egressPortFor(botId: string): Promise<number | null> {
-+  const running = filter;
-+  if (!running) return null;
-+  const known = running.botPorts.get(botId);
-+  if (known) return known.port;
-+  const server = running.serve(botId);
-+  await new Promise<void>((resolve, reject) => {
-+    server.once("error", reject);
-+    server.listen(0, "127.0.0.1", () => resolve());
-+  });
-+  const address = server.address();
-+  const port = typeof address === "object" && address ? address.port : 0;
-+  running.botPorts.set(botId, { port, server });
-+  return port;
-+}
-+
- /** `URL.hostname` keeps an IPv6 address's brackets, and a socket given them looks the name up. */
- function unbracketed(hostname: string): string {
-   return hostname.replace(/^\[|\]$/g, "");
-@@ -978,10 +1049,16 @@ export async function handleEgressPolicyRequest(
+@@ -442,11 +479,11 @@ export type EgressAudience = "bot" | "person" | "anyone";
+ const REFUSALS = {
+   alwaysDenied: {
+     bot: (host: string) =>
+-      `${host} is a cloud metadata or link-local address, which no Bot may reach.`,
++      `${host} is ${deniedKind()} address, which no Bot may reach.`,
+     person: (host: string) =>
+-      `This browser never opens ${host}: it is a cloud metadata or link-local address, not a website.`,
++      `This browser never opens ${host}: it is ${deniedKind()} address, not a website.`,
+     anyone: (host: string) =>
+-      `${host} is a cloud metadata or link-local address, which OpenBot never opens.`,
++      `${host} is ${deniedKind()} address, which OpenBot never opens.`,
+   },
+   off: {
+     bot: "Network access is turned off for this Bot's computer.",
+@@ -1174,10 +1211,16 @@ export async function handleEgressPolicyRequest(
  ): Promise<Response> {
    const body = (await request.json().catch(() => null)) as {
      policy?: unknown;
@@ -313,18 +226,19 @@ index bd651d3..44c78fe 100644
      setEgressPolicy(botId, null);
      return Response.json({ botId, policy: null, filtering: filter !== null });
 diff --git a/agent-computer/src/index.ts b/agent-computer/src/index.ts
-index b6640d1..0095597 100644
+index bc1b832..daf9f2e 100644
 --- a/agent-computer/src/index.ts
 +++ b/agent-computer/src/index.ts
-@@ -43,6 +43,7 @@ import {
+@@ -65,6 +65,8 @@ import {
    parseScrollDelta,
  } from "./request-validation";
  import { type InputMessage, startScreencast } from "./screencast";
 +import { clampSize, hostsOf, importCookies, pagePolicy, setPagePolicy, setSize, sizeFor } from "./share";
++import { SENSITIVE_FIELD_SELECTOR } from "./secret-masking";
  import {
-   markElementSecret,
-   maskSensitiveValues,
-@@ -597,7 +598,13 @@ serve<StreamData>({
+   HIDDEN_FIELD_SELECTOR,
+   hiddenValues,
+@@ -1024,7 +1026,13 @@ serve<StreamData & TerminalSocketData>({
          const attach = async () => {
            const target = await currentPage(ws.data.botId);
            if (target === casting) return;
@@ -339,10 +253,10 @@ index b6640d1..0095597 100644
            // The claim stops a cast it refuses, so a launch that lost the screen leaks nothing.
            if (!(await claim.install(cast))) return;
            casting = target;
-@@ -771,6 +778,32 @@ serve<StreamData>({
-       if (applied.ok) await applyWebBotAuthPush(body?.webBotAuth);
-       return applied;
-     }
+@@ -1173,6 +1181,32 @@ serve<StreamData & TerminalSocketData>({
+       return browserHost.handle(request, url.pathname, botId);
+     if (isRealBrowserPath(url.pathname))
+       return realBrowser.handle(request, url.pathname, botId);
 +    // Shared browsers (share.ts): the pages one may open, its size, and a site's sign-in copied in.
 +    if (url.pathname === "/url-policy" && request.method === "PUT") {
 +      const body = (await request.json().catch(() => null)) as { allow?: unknown } | null;
@@ -372,7 +286,7 @@ index b6640d1..0095597 100644
      const session = sessions.for(botId);
  
      /*
-@@ -863,6 +896,19 @@ serve<StreamData>({
+@@ -1314,6 +1348,19 @@ serve<StreamData & TerminalSocketData>({
            ref?: unknown;
            snapshotId?: unknown;
          } | null;
@@ -392,8 +306,8 @@ index b6640d1..0095597 100644
          try {
            return json(session.control.requestSecret(body ?? {}));
          } catch (error) {
-@@ -1000,6 +1046,62 @@ serve<StreamData>({
-         return json(session.control.release(body.requestId));
+@@ -1459,6 +1506,62 @@ serve<StreamData & TerminalSocketData>({
+         return json(changed);
        }
  
 +      // The open tabs. A read, like /control: anyone watching may see them.
@@ -455,7 +369,7 @@ index b6640d1..0095597 100644
        // A person's input, by pixel. The Bot addresses elements by reference because it reads a list; a
        // person addresses them by pointing, because they are looking at a picture. Different problem,
        // different endpoint, and only usable while they hold the wheel.
-@@ -1468,6 +1570,9 @@ serve<StreamData>({
+@@ -2044,6 +2147,9 @@ serve<StreamData & TerminalSocketData>({
  
  type ActionBody = {
    ref?: unknown;
@@ -465,7 +379,7 @@ index b6640d1..0095597 100644
    snapshotId?: unknown;
    text?: unknown;
    key?: unknown;
-@@ -1579,8 +1684,26 @@ async function performAction(
+@@ -2170,8 +2276,26 @@ async function performAction(
      typeof body.snapshotId === "number" ? body.snapshotId : undefined;
    const ref = typeof body.ref === "string" && body.ref ? body.ref : undefined;
  
@@ -494,53 +408,40 @@ index b6640d1..0095597 100644
      return { action: "click", ref, url: target.url() };
    }
 diff --git a/agent-computer/src/profiles.ts b/agent-computer/src/profiles.ts
-index 3aeb838..8feef29 100644
+index 35c38c2..9c466d5 100644
 --- a/agent-computer/src/profiles.ts
 +++ b/agent-computer/src/profiles.ts
-@@ -36,10 +36,11 @@
- import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
- import { join } from "node:path";
- import { type BrowserContext, chromium, type Page } from "playwright";
+@@ -63,6 +63,7 @@ import {
+   readContainerMemory,
+ } from "./container-memory";
+ import { egressFor, egressLabel } from "./egress";
 +import { guard, sizeFor } from "./share";
- import { profileDirectoryFor } from "./bot-id";
- import { chooseEvictions, chooseIdle } from "./browser-eviction";
- import { browserRuntimeFromEnv } from "./browser-runtime";
--import { egressFor, egressLabel } from "./egress";
-+import { egressFor, egressLabel, egressPortFor } from "./egress";
  import { numberFromEnv, settleWithin } from "./env";
  import { chooseLivePage } from "./live-page";
  import { attachBrowserNetwork, attachPageNetwork } from "./page-network";
-@@ -273,6 +274,8 @@ export type BrowserClosed = (botId: string) => void | Promise<void>;
- 
- export function createProfiles(root: string, onClosed: BrowserClosed) {
-   type LiveBrowser = {
-+    /** The tab a person switched to, which wins over "newest page". */
-+    selected?: Page;
-     context: BrowserContext;
-     page: Page;
-     startedAt: string;
-@@ -472,6 +475,7 @@ export function createProfiles(root: string, onClosed: BrowserClosed) {
-           await sweepLocks(dir);
-           await keepWebRtcInsideProxy(dir);
-         }
-+        await egressPortFor(botId);
-         const proxy = egressFor(botId, process.env);
-         const context = await chromium.launchPersistentContext(dir, {
-           channel: BROWSER_RUNTIME.channel,
-@@ -486,7 +490,8 @@ export function createProfiles(root: string, onClosed: BrowserClosed) {
-           // means the flag above decides nothing and a deployment that asked for the sandbox does
-           // not get one. Verified by reading the launched process arguments, not by trusting either.
-           chromiumSandbox: SANDBOX_ENABLED,
--          viewport: VIEWPORT,
-+          // A shared browser opens at its viewer's window size (share.ts); every other at VIEWPORT.
-+          viewport: sizeFor(botId),
+@@ -1157,7 +1158,8 @@ export function createProfiles(
+                   sandbox,
+                   botArgs: launchArgs,
+                 },
+-                VIEWPORT,
++                // A shared browser opens at its viewer's window size (share.ts); every other at VIEWPORT.
++                sizeFor(botId),
+               )
+             : {
+                 headless,
+@@ -1171,7 +1173,7 @@ export function createProfiles(
+                 // means the flag above decides nothing and a deployment that asked for the sandbox does
+                 // not get one. Verified by reading the launched process arguments, not by trusting either.
+                 chromiumSandbox: sandbox,
+-                viewport: VIEWPORT,
++                viewport: sizeFor(botId),
+               }),
            // This process owns shutdown. Playwright's signal handlers kill Chromium immediately on
            // SIGTERM, before pending cookie writes have time to flush.
-           handleSIGTERM: false,
-@@ -527,6 +532,25 @@ export function createProfiles(root: string, onClosed: BrowserClosed) {
-           await attachBrowserNetwork(context, network);
-           await attachPageNetwork(context, page, network);
-         }
+@@ -1219,6 +1221,25 @@ export function createProfiles(
+         let pinned: Page | undefined;
+         let browserSession: Promise<CDPSession> | undefined;
+         let fitted: Promise<void> | undefined;
 +        /*
 +         * No passkeys. A site that offers one (Google's "Verifying it's you… use your passkey") makes
 +         * Chromium draw its own passkey sheet, which is browser UI rather than page: it never reaches
@@ -563,62 +464,44 @@ index 3aeb838..8feef29 100644
          const record: LiveBrowser = {
            context,
            page,
-@@ -536,7 +560,11 @@ export function createProfiles(root: string, onClosed: BrowserClosed) {
-           ...(sessionCookies ? { sessionCookies } : {}),
-         };
-         record.retarget = () => {
--          const next = chooseLivePage(context.pages());
-+          // A tab the person picked stays picked until it closes or the site opens another window.
-+          const next =
-+            record.selected && !record.selected.isClosed()
-+              ? record.selected
-+              : chooseLivePage(context.pages());
-           if (!next || next === record.page) return;
-           record.page = next;
-           console.info(
-@@ -551,6 +579,7 @@ export function createProfiles(root: string, onClosed: BrowserClosed) {
-         // in a new window is neither shown to the person taking the wheel nor reachable by input.
-         context.on("page", (opened) => {
-           if (!LOCAL_CHROME) void attachPageNetwork(context, opened, network);
-+          record.selected = undefined;
-           record.retarget();
-           // A popup closes itself when it succeeds, and the record must move back to the opener
-           // rather than leave a closed page to be read as a dead browser.
-@@ -582,6 +611,44 @@ export function createProfiles(root: string, onClosed: BrowserClosed) {
-      * repeating it: a request is one more reason a browser closes, not a different kind of closing,
-      * and anything watching has to come down either way.
+@@ -1331,6 +1352,47 @@ export function createProfiles(
+      * and anything watching has to come down either way. `reason` is what the close is logged with,
+      * when the caller knows better than "it was stopped".
       */
-+    /** The browser's open tabs, in order; `active` is the one being shown and driven. */
++    /** The browser's open tabs (the Bot's own, oldest first); `active` is the one shown and driven. */
 +    async tabs(botId: string): Promise<{ index: number; url: string; title: string; active: boolean }[]> {
-+      const current = await this.page(botId);
-+      const pages = current.context().pages().filter((p) => !p.isClosed());
-+      return Promise.all(pages.map(async (p, index) => ({
++      await this.page(botId);
++      const open = this.bot(botId);
++      if (!open) return [];
++      const current = open.active();
++      return Promise.all(open.pages().map(async (p, index) => ({
 +        index, url: p.url(), title: await p.title().catch(() => ""), active: p === current,
 +      })));
 +    },
 +
-+    /** Switch to, open or close a tab. Returns the tab now active. */
++    /**
++     * Switch to, open or close a tab, for a person driving the Bot's browser through the plugin's bar.
++     * Through upstream's `activate` (the pinned tab), so the Bot carries on in the tab left in front.
++     */
 +    async tab(botId: string, action: "select" | "new" | "close", index?: number): Promise<Page> {
-+      const current = await this.page(botId);
-+      const record = live.get(botId);
-+      const pages = current.context().pages().filter((p) => !p.isClosed());
-+      if (!record) return current;
++      await this.page(botId);
++      const open = this.bot(botId);
++      if (!open) throw new BrowserNotOpenError();
++      const pages = open.pages();
 +      if (action === "new") {
-+        const opened = await current.context().newPage();
-+        record.selected = opened;
++        open.activate(await open.context.newPage());
 +      } else {
 +        const target = pages[index ?? -1];
 +        if (!target) throw new Error("There is no such tab.");
-+        if (action === "select") record.selected = target;
++        if (action === "select") open.activate(target);
 +        else {
 +          if (pages.length === 1) throw new Error("The last tab cannot be closed.");
-+          if (record.selected === target) record.selected = undefined;
 +          await target.close();
 +        }
 +      }
-+      record.retarget();
-+      await record.page.bringToFront().catch(() => undefined);
-+      return record.page;
++      const now = open.active();
++      await now.bringToFront().catch(() => undefined);
++      return now;
 +    },
 +
 +    /** The browser context of a Bot whose browser is running now, without starting one. */
@@ -626,8 +509,8 @@ index 3aeb838..8feef29 100644
 +      return live.get(botId)?.context;
 +    },
 +
-     async stop(botId: string): Promise<boolean> {
-       return closeOnRequest(botId, "it was stopped");
+     async stop(botId: string, reason = "it was stopped"): Promise<boolean> {
+       return closeOnRequest(botId, reason);
      },
 diff --git a/agent-computer/src/share.ts b/agent-computer/src/share.ts
 new file mode 100644
@@ -779,11 +662,11 @@ index 0000000..d22de46
 +  return picked.length;
 +}
 diff --git a/agent-computer/tests/aria-snapshot.test.ts b/agent-computer/tests/aria-snapshot.test.ts
-index 79d93d5..cc056e9 100644
+index 869a8ed..c390308 100644
 --- a/agent-computer/tests/aria-snapshot.test.ts
 +++ b/agent-computer/tests/aria-snapshot.test.ts
-@@ -386,3 +386,26 @@ describe("parseAriaSnapshot, dropdowns", () => {
-     expect(elements[0]?.options).toHaveLength(50);
+@@ -488,3 +488,26 @@ describe("where a link goes", () => {
+     ]);
    });
  });
 +

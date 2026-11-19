@@ -1,15 +1,13 @@
 # The agent computer
 
 OpenBot's agent computer (github.com/CopilotKit/openbot, `agent-computer/`, MIT), built from source
-at `cd161d048dd01d1e3d84ec847587639eceaa9715` with `human-browser.patch`, which adds the browser
+at `8e4427296b47b40face336d030d747e344e964a8` (release v1.0.3) with `human-browser.patch`, which adds the browser
 chrome a person driving it needs:
 
-- `GET /tabs`: the open tabs and which one is shown.
+- `GET /tabs`: the open tabs and which one is shown. Tab switches go through upstream's pinned tab
+  (`OpenBotBrowser.activate`), so the Bot carries on in the tab the person left in front.
 - `POST /human/navigate {url}`, `POST /human/history {action: back|forward|reload}`,
   `POST /human/tabs {action: select|new|close, index}`: only while a person holds the browser.
-- A tab the person switches to stays the live one until it closes or the site opens a new window.
-- Each browser gets its own egress-filter port instead of proxy credentials: with credentials,
-  Chromium stalled on Google (search never loaded); the port identifies the agent instead.
 - No passkeys (WebAuthn reports unsupported in every page and popup). A passkey prompt is Chromium's
   own window, which never reaches the live screen, so "Sign in with Google" sat on "Verifying it's
   you…" with nothing to click. Sites fall back to password and codes, which happen in the page.
@@ -28,3 +26,9 @@ chrome a person driving it needs:
 
 The pinned commit is in `OPENBOT_REF`. CI builds the image as `ghcr.io/hmseeb/agent-computer` for amd64
 and arm64 (`.github/workflows/images.yml`); `.github/workflows/test.yml` checks the patch still applies.
+
+v1.0.3 is the newest OpenBot release with the agent computer's source: from v1.1.0 OpenBot ships the
+computer only as the prebuilt `ghcr.io/copilotkit/openbot` image (no `agent-computer/` in the repo), so
+this patch cannot follow it there. Since v1.0.3 upstream gives browsers a listener of their own that
+asks for proxy credentials with a 407 and holds them from launch, so the per-browser filter ports this
+patch used to add (the Google search stall with credentials) are gone.
