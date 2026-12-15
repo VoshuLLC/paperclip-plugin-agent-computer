@@ -26,3 +26,15 @@ jobs:
           cd /tmp/openbot && bun install --frozen-lockfile >/dev/null
           cd agent-computer && bun install --frozen-lockfile >/dev/null
           bunx tsc --noEmit -p . && bun test tests/runtime-upstream.test.ts tests/live-page.test.ts tests/private-network.test.ts
+
+  # Merge guard counts only a self-hosted job (label self-hosted, or a voshu-ci runner).
+  test-self-hosted:
+    runs-on: [self-hosted, linux, voshu-ci]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: node build.mjs
+      - run: npm test
