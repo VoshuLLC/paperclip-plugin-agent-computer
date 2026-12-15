@@ -28,8 +28,9 @@ jobs:
           bunx tsc --noEmit -p . && bun test tests/runtime-upstream.test.ts tests/live-page.test.ts tests/private-network.test.ts
 
   # Merge guard counts only a self-hosted job (label self-hosted, or a voshu-ci runner).
+  # Match voshu-ecosystem workflows: self-hosted + voshu-ci only (runner OS label is "Linux", not "linux").
   test-self-hosted:
-    runs-on: [self-hosted, linux, voshu-ci]
+    runs-on: [self-hosted, voshu-ci]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
