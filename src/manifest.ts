@@ -6,7 +6,7 @@ const route = (routeKey: string, method: "GET" | "POST", path: string) => ({ rou
 const manifest: PaperclipPluginManifestV1 = {
   id: "agent-computer",
   apiVersion: 1,
-  version: "0.9.3",
+  version: "0.9.4",
   displayName: "Agent computer",
   description: "A computer per agent that keeps its logins, plus shared computers. Watch them live on the Computers page, take over for logins and 2FA, type passwords the agent never sees, and teach agents by doing.",
   author: "Haseeb Azhar",
@@ -44,6 +44,7 @@ const manifest: PaperclipPluginManifestV1 = {
     route("wait-share", "GET", "/pc/shares/:share/wait"),
     route("keep-share", "POST", "/pc/shares/:share/keep"),
     route("copy-login", "POST", "/pc/copy-login"),
+    route("vault-fill", "POST", "/pc/vault-fill"),
   ],
   skills: [{ skillKey: "computer", displayName: "Agent computer", slug: "agent-computer", description: "Use your own computer on the web, keep your logins, hand it to a person when needed, and learn from what they do.", markdown: SKILL }],
   ui: {
