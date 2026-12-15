@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fitFrame, fittedCanvas, fullscreenRootBox, integerFitFrame, pointerInFrame, preferredCaptureSize } from "../src/ui/live-screen-layout.ts";
+import { ackAfterFrame, embeddedCanvasBox, fitFrame, fittedCanvas, fullscreenRootBox, integerFitFrame, paintDecision, pointerInFrame, preferredCaptureSize } from "../src/ui/live-screen-layout.ts";
 
 test("pointer maps the canvas box onto frame pixels", () => {
   const frame = { width: 1280, height: 800 };
@@ -83,6 +83,29 @@ test("preferredCaptureSize grows toward the stage within caps", () => {
   assert.ok(size);
   assert.ok(size!.width >= frame.width);
   assert.equal(size!.width / size!.height, 1.6);
+});
+
+test("embedded canvas box stays positive and keeps aspect", () => {
+  const frame = { width: 1280, height: 800 };
+  const box = embeddedCanvasBox(frame, 1366);
+  assert.equal(box.width, 1280);
+  assert.equal(box.height, 800);
+  const narrow = embeddedCanvasBox(frame, 640);
+  assert.equal(narrow.width, 640);
+  assert.equal(narrow.height, 400);
+  assert.deepEqual(embeddedCanvasBox({ width: 0, height: 800 }, 640), { width: 0, height: 0 });
+});
+
+test("a frame is held until the canvas is visible, and only a hold skips the ack", () => {
+  assert.equal(paintDecision({ stopped: false, current: true, hasCanvas: true, visible: true }), "paint");
+  assert.equal(paintDecision({ stopped: false, current: true, hasCanvas: false, visible: true }), "hold");
+  assert.equal(paintDecision({ stopped: false, current: true, hasCanvas: true, visible: false }), "hold");
+  assert.equal(paintDecision({ stopped: true, current: true, hasCanvas: true, visible: true }), "drop");
+  assert.equal(paintDecision({ stopped: false, current: false, hasCanvas: true, visible: true }), "drop");
+  assert.equal(ackAfterFrame("painted"), true);
+  assert.equal(ackAfterFrame("corrupt"), true);
+  assert.equal(ackAfterFrame("dropped"), true);
+  assert.equal(ackAfterFrame("held"), false);
 });
 
 test("fitFrame returns nothing for an empty viewport or frame", () => {

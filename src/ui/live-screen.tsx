@@ -3,7 +3,7 @@
 // follows Chrome DevTools' InputModel.ts for the event translation. Differences: the socket goes
 // through the plugin's gateway with a short-lived ticket, and it is used for watching as well.
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
-import { fittedCanvas, fullscreenRootBox, pointerInFrame, preferredCaptureSize } from "./live-screen-layout";
+import { ackAfterFrame, embeddedCanvasBox, fittedCanvas, fullscreenRootBox, paintDecision, pointerInFrame, preferredCaptureSize } from "./live-screen-layout";
 
 /** CDP's modifier bits: Alt 1, Control 2, Shift 8. Command is sent as Control (the computer is Linux). */
 function modifierBits(e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }): number {
@@ -49,6 +49,9 @@ export function LiveScreen({ ticket, driving, onProblem, resizeCapture }: Props)
   const localKeyUps = useRef(new Set<string>());
   const frameSize = useRef<{ width: number; height: number } | null>(null);
   const latestId = useRef(0);
+  const heldJpeg = useRef<string | null>(null);
+  const pendingAck = useRef(false);
+  const replayHeldRef = useRef<(() => void) | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const barRef = useRef<HTMLDivElement | null>(null);
   const [connected, setConnected] = useState(false);
@@ -62,23 +65,53 @@ export function LiveScreen({ ticket, driving, onProblem, resizeCapture }: Props)
     let attempts = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
-    const draw = async (data: string, id: number) => {
+    const ack = (socket: WebSocket) => {
+      if (socket.readyState === WebSocket.OPEN) socket.send('{"type":"ack"}');
+    };
+    const paintJpeg = async (data: string, id: number): Promise<"painted" | "held" | "corrupt" | "dropped"> => {
+      let bitmap: ImageBitmap | null = null;
       try {
         const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
-        const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/jpeg" }));
+        bitmap = await createImageBitmap(new Blob([bytes], { type: "image/jpeg" }));
         const canvas = canvasRef.current;
-        if (stopped || id !== latestId.current || !canvas || document.visibilityState !== "visible") { bitmap.close(); return; }
+        const decision = paintDecision({
+          stopped,
+          current: id === latestId.current,
+          hasCanvas: !!canvas,
+          visible: document.visibilityState === "visible",
+        });
+        if (decision === "drop") {
+          bitmap.close();
+          return "dropped";
+        }
+        if (decision === "hold" || !canvas) {
+          bitmap.close();
+          heldJpeg.current = data;
+          return "held";
+        }
         canvas.width = bitmap.width;
         canvas.height = bitmap.height;
         setFrame((prev) => (prev.width === bitmap.width && prev.height === bitmap.height ? prev : { width: bitmap.width, height: bitmap.height }));
         const ctx = canvas.getContext("2d");
-        if (ctx) {
-          ctx.imageSmoothingEnabled = true;
-          ctx.imageSmoothingQuality = "high";
-          ctx.drawImage(bitmap, 0, 0);
+        if (!ctx) {
+          bitmap.close();
+          heldJpeg.current = data;
+          return "held";
         }
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(bitmap, 0, 0);
         bitmap.close();
-      } catch { /* a corrupt frame; the next replaces it */ }
+        heldJpeg.current = data;
+        return "painted";
+      } catch {
+        bitmap?.close();
+        return "corrupt";
+      }
+    };
+    const finish = (socket: WebSocket, result: "painted" | "held" | "corrupt" | "dropped") => {
+      pendingAck.current = result === "held";
+      if (ackAfterFrame(result)) ack(socket);
     };
 
     const connect = async () => {
@@ -105,8 +138,9 @@ export function LiveScreen({ ticket, driving, onProblem, resizeCapture }: Props)
         if (!(width > 0 && height > 0 && width <= 8192 && height <= 8192)) return;
         attempts = 0;
         frameSize.current = { width, height };
-        // Acknowledged once drawn: the gateway sends the next frame only then (flow control).
-        void draw(m.data, ++latestId.current).finally(() => { if (socket.readyState === WebSocket.OPEN) socket.send('{"type":"ack"}'); });
+        // Ack only after a successful paint. A held frame is painted when the canvas is back, then acked.
+        const id = ++latestId.current;
+        void paintJpeg(m.data, id).then((result) => finish(socket, result));
       };
       socket.onclose = () => {
         if (socketRef.current !== socket) return;
@@ -123,10 +157,20 @@ export function LiveScreen({ ticket, driving, onProblem, resizeCapture }: Props)
       timer = setTimeout(() => void connect(), delay);
     };
 
+    const replayHeld = () => {
+      const data = heldJpeg.current;
+      const socket = socketRef.current;
+      if (!data || !socket || !pendingAck.current || document.visibilityState !== "visible" || !canvasRef.current) return;
+      void paintJpeg(data, latestId.current).then((result) => finish(socket, result));
+    };
+    replayHeldRef.current = replayHeld;
+    document.addEventListener("visibilitychange", replayHeld);
     void connect();
     return () => {
       stopped = true;
       clearTimeout(timer);
+      document.removeEventListener("visibilitychange", replayHeld);
+      replayHeldRef.current = null;
       const s = socketRef.current;
       socketRef.current = null;
       s?.close();
@@ -327,7 +371,7 @@ export function LiveScreen({ ticket, driving, onProblem, resizeCapture }: Props)
             flexDirection: "column",
             boxSizing: "border-box",
           }
-        : { position: "relative" }}
+        : { position: "relative", width: "100%", minHeight: 360 }}
     >
       <div
         ref={barRef}
@@ -341,12 +385,18 @@ export function LiveScreen({ ticket, driving, onProblem, resizeCapture }: Props)
           <button type="button" style={chrome} aria-label="Full screen" onClick={() => void enter()}>Full screen</button>
         )}
       </div>
-      <div style={full ? { flex: 1, minHeight: 0, width: "100%", display: "flex", alignItems: "center", justifyContent: "center", overflow: "hidden" } : undefined}>
+      <div style={full ? { flex: 1, minHeight: 0, width: "100%", display: "flex", alignItems: "center", justifyContent: "center", overflow: "hidden" } : { width: "100%", minHeight: 360 }}>
         <canvas
-          ref={canvasRef}
+          ref={(node) => {
+            canvasRef.current = node;
+            if (node) replayHeldRef.current?.();
+          }}
           style={fitted
             ? { display: "block", width: fitted.width, height: fitted.height, maxWidth: "100%", maxHeight: "100%", flexShrink: 0, objectFit: "contain", imageRendering: "auto", background: "#fff", cursor: driving ? "default" : "not-allowed" }
-            : { display: "block", width: "100%", maxWidth: frame.width, height: "auto", margin: "0 auto", background: "#fff", cursor: driving ? "default" : "not-allowed" }}
+            : (() => {
+                const box = embeddedCanvasBox(frame, frame.width);
+                return { display: "block", width: "100%", maxWidth: box.width || frame.width, aspectRatio: `${frame.width} / ${frame.height}`, height: "auto", minHeight: 360, flexShrink: 0, objectFit: "contain" as const, margin: "0 auto", background: "#fff", cursor: driving ? "default" : "not-allowed" };
+              })()}
           {...(driving ? { onMouseDown: onMouse("pressed"), onMouseUp: onMouse("released"), onMouseMove: onMouse("moved"), onContextMenu: (e: React.MouseEvent) => e.preventDefault() } : {})}
           aria-label={driving ? "The agent's computer. You have control: click and type here." : "The agent's computer, live"}
         />
