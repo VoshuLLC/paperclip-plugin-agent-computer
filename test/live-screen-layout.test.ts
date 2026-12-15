@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fitFrame, fittedCanvas, fullscreenRootBox, pointerInFrame } from "../src/ui/live-screen-layout.ts";
+import { fitFrame, fittedCanvas, fullscreenRootBox, integerFitFrame, pointerInFrame, preferredCaptureSize } from "../src/ui/live-screen-layout.ts";
 
 test("pointer maps the canvas box onto frame pixels", () => {
   const frame = { width: 1280, height: 800 };
@@ -54,6 +54,22 @@ test("a zero or late stage does not collapse the canvas", () => {
   assert.ok(late);
   assert.ok(late.width > 0 && late.height > 0);
   assert.equal(late.width / late.height, 1280 / 800);
+});
+
+test("integerFitFrame keeps aspect ratio at a whole-number scale", () => {
+  const frame = { width: 1280, height: 800 };
+  const fit = integerFitFrame({ width: 2500, height: 1400 }, frame);
+  assert.equal(fit.width / fit.height, 1.6);
+  assert.equal(fit.width % frame.width, 0);
+  assert.equal(fit.height % frame.height, 0);
+});
+
+test("preferredCaptureSize grows toward the stage within caps", () => {
+  const frame = { width: 1280, height: 800 };
+  const size = preferredCaptureSize({ width: 2400, height: 1200 }, frame);
+  assert.ok(size);
+  assert.ok(size!.width >= frame.width);
+  assert.equal(size!.width / size!.height, 1.6);
 });
 
 test("fitFrame returns nothing for an empty viewport or frame", () => {

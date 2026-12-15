@@ -37,9 +37,9 @@ export function fullscreenRootBox(fallback: boolean): {
 }
 
 /** Canvas CSS size while fullscreen. A zero or late stage must not collapse the bitmap. */
-export function fittedCanvas(stage: Size, frame: Size): Size | null {
+export function fittedCanvas(stage: Size, frame: Size, fullscreen = false): Size | null {
   if (!(stage.width > 0 && stage.height > 0)) return null;
-  const fitted = fitFrame(stage, frame);
+  const fitted = fullscreen ? integerFitFrame(stage, frame) : fitFrame(stage, frame);
   if (!(fitted.width > 0 && fitted.height > 0)) return null;
   return fitted;
 }
@@ -53,5 +53,32 @@ export function fitFrame(viewport: Size, frame: Size): Size {
   return {
     width: Math.max(1, Math.floor(frame.width * scale)),
     height: Math.max(1, Math.floor(frame.height * scale)),
+  };
+}
+
+/**
+ * Like fitFrame, but snaps to whole-number scale of the source frame so the browser
+ * does not stretch JPEG tiles across fractional pixels (looks soft or warped).
+ */
+export function integerFitFrame(viewport: Size, frame: Size): Size {
+  if (!(viewport.width > 0 && viewport.height > 0 && frame.width > 0 && frame.height > 0)) {
+    return { width: 0, height: 0 };
+  }
+  const scale = Math.min(viewport.width / frame.width, viewport.height / frame.height);
+  const whole = Math.max(1, Math.floor(scale));
+  return {
+    width: frame.width * whole,
+    height: frame.height * whole,
+  };
+}
+
+/** Browser viewport that matches stage aspect, capped for the agent-computer container. */
+export function preferredCaptureSize(stage: Size, frame: Size, max = { width: 1920, height: 1080 }): Size | null {
+  const fitted = fitFrame(stage, frame);
+  if (!(fitted.width > 0 && fitted.height > 0)) return null;
+  const scale = Math.min(1, max.width / fitted.width, max.height / fitted.height);
+  return {
+    width: Math.max(frame.width, Math.floor(fitted.width * scale)),
+    height: Math.max(frame.height, Math.floor(fitted.height * scale)),
   };
 }

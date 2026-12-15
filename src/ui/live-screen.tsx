@@ -3,7 +3,7 @@
 // follows Chrome DevTools' InputModel.ts for the event translation. Differences: the socket goes
 // through the plugin's gateway with a short-lived ticket, and it is used for watching as well.
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
-import { fittedCanvas, fullscreenRootBox, pointerInFrame } from "./live-screen-layout";
+import { fittedCanvas, fullscreenRootBox, pointerInFrame, preferredCaptureSize } from "./live-screen-layout";
 
 /** CDP's modifier bits: Alt 1, Control 2, Shift 8. Command is sent as Control (the computer is Linux). */
 function modifierBits(e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }): number {
@@ -37,9 +37,13 @@ type Props = {
   /** Whether this person holds the browser. Input is sent only then. */
   driving: boolean;
   onProblem: (problem: string | null) => void;
+  /** Optional: raise the screencast viewport while someone is in fullscreen (restored on exit). */
+  resizeCapture?: (size: { width: number; height: number } | null) => Promise<void>;
 };
 
-export function LiveScreen({ ticket, driving, onProblem }: Props) {
+const DEFAULT_CAPTURE = { width: 1280, height: 800 };
+
+export function LiveScreen({ ticket, driving, onProblem, resizeCapture }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
   const localKeyUps = useRef(new Set<string>());
@@ -67,7 +71,12 @@ export function LiveScreen({ ticket, driving, onProblem }: Props) {
         canvas.width = bitmap.width;
         canvas.height = bitmap.height;
         setFrame((prev) => (prev.width === bitmap.width && prev.height === bitmap.height ? prev : { width: bitmap.width, height: bitmap.height }));
-        canvas.getContext("2d")?.drawImage(bitmap, 0, 0);
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = "high";
+          ctx.drawImage(bitmap, 0, 0);
+        }
         bitmap.close();
       } catch { /* a corrupt frame; the next replaces it */ }
     };
@@ -219,7 +228,8 @@ export function LiveScreen({ ticket, driving, onProblem }: Props) {
   const leave = useCallback(() => {
     setFallback(false);
     setFull(false);
-  }, []);
+    void resizeCapture?.(null).catch(() => undefined);
+  }, [resizeCapture]);
 
   const enter = useCallback(async () => {
     const root = rootRef.current;
@@ -272,14 +282,20 @@ export function LiveScreen({ ticket, driving, onProblem }: Props) {
       const box = root.getBoundingClientRect();
       const bar = barRef.current?.getBoundingClientRect().height ?? 0;
       const width = box.width > 0 ? box.width : window.innerWidth;
-      const height = box.height > 0 ? box.height : window.innerHeight;
-      setStage({ width, height: Math.max(0, height - bar) });
+      const height = (box.height > 0 ? box.height : window.innerHeight) - bar;
+      setStage({ width: Math.max(0, width), height: Math.max(0, height) });
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(root);
     return () => observer.disconnect();
   }, [full]);
+
+  useEffect(() => {
+    if (!full || !resizeCapture || !(stage.width > 0 && stage.height > 0)) return;
+    const size = preferredCaptureSize(stage, frame) ?? DEFAULT_CAPTURE;
+    void resizeCapture(size).catch(() => undefined);
+  }, [full, stage.width, stage.height, frame.width, frame.height, resizeCapture]);
 
   // Same chrome as the buttons in index.tsx. This plugin has no token file.
   const chrome: CSSProperties = {
@@ -293,7 +309,12 @@ export function LiveScreen({ ticket, driving, onProblem }: Props) {
     whiteSpace: "nowrap",
   };
   const primary: CSSProperties = { background: "#2f6fed", borderColor: "#2f6fed", color: "#fff" };
-  const fitted = full ? fittedCanvas(stage, frame) : null;
+  const stageForFit = stage.width > 0 && stage.height > 0
+    ? stage
+    : full
+      ? { width: window.innerWidth, height: Math.max(0, window.innerHeight - 48) }
+      : stage;
+  const fitted = full ? fittedCanvas(stageForFit, frame, true) : null;
 
   return (
     <div
@@ -323,8 +344,6 @@ export function LiveScreen({ ticket, driving, onProblem }: Props) {
       <div style={full ? { flex: 1, minHeight: 0, width: "100%", display: "flex", alignItems: "center", justifyContent: "center" } : undefined}>
         <canvas
           ref={canvasRef}
-          width={frame.width}
-          height={frame.height}
           style={fitted
             ? { display: "block", width: fitted.width, height: fitted.height, background: "#fff", cursor: driving ? "default" : "not-allowed" }
             : { display: "block", width: "100%", maxWidth: frame.width, height: "auto", margin: "0 auto", background: "#fff", cursor: driving ? "default" : "not-allowed" }}
