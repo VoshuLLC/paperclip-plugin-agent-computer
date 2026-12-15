@@ -2,7 +2,8 @@
 // Ported from OpenBot's app/src/components/computer/live-screen.tsx (MIT, CopilotKit), which
 // follows Chrome DevTools' InputModel.ts for the event translation. Differences: the socket goes
 // through the plugin's gateway with a short-lived ticket, and it is used for watching as well.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { fitFrame, pointerInFrame } from "./live-screen-layout";
 
 /** CDP's modifier bits: Alt 1, Control 2, Shift 8. Command is sent as Control (the computer is Linux). */
 function modifierBits(e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }): number {
@@ -44,8 +45,13 @@ export function LiveScreen({ ticket, driving, onProblem }: Props) {
   const localKeyUps = useRef(new Set<string>());
   const frameSize = useRef<{ width: number; height: number } | null>(null);
   const latestId = useRef(0);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const barRef = useRef<HTMLDivElement | null>(null);
   const [connected, setConnected] = useState(false);
-  const [frameWidth, setFrameWidth] = useState(1280);
+  const [frame, setFrame] = useState({ width: 1280, height: 800 });
+  const [full, setFull] = useState(false);
+  const [fallback, setFallback] = useState(false);
+  const [stage, setStage] = useState({ width: 0, height: 0 });
 
   useEffect(() => {
     let stopped = false;
@@ -60,7 +66,7 @@ export function LiveScreen({ ticket, driving, onProblem }: Props) {
         if (stopped || id !== latestId.current || !canvas || document.visibilityState !== "visible") { bitmap.close(); return; }
         canvas.width = bitmap.width;
         canvas.height = bitmap.height;
-        setFrameWidth(bitmap.width);
+        setFrame((prev) => (prev.width === bitmap.width && prev.height === bitmap.height ? prev : { width: bitmap.width, height: bitmap.height }));
         canvas.getContext("2d")?.drawImage(bitmap, 0, 0);
         bitmap.close();
       } catch { /* a corrupt frame; the next replaces it */ }
@@ -141,9 +147,7 @@ export function LiveScreen({ ticket, driving, onProblem }: Props) {
   const at = useCallback((e: { clientX: number; clientY: number }) => {
     const canvas = canvasRef.current, size = frameSize.current;
     if (!canvas || !size) return null;
-    const r = canvas.getBoundingClientRect();
-    if (!r.width || !r.height) return null;
-    return { x: Math.round(((e.clientX - r.left) / r.width) * size.width), y: Math.round(((e.clientY - r.top) / r.height) * size.height) };
+    return pointerInFrame(e.clientX, e.clientY, canvas.getBoundingClientRect(), size);
   }, []);
 
   const onMouse = useCallback((kind: "pressed" | "released" | "moved") => (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -212,15 +216,124 @@ export function LiveScreen({ ticket, driving, onProblem }: Props) {
     return () => canvas.removeEventListener("wheel", wheel);
   }, [driving, connected, at, flushSoon]);
 
+  const leave = useCallback(() => {
+    setFallback(false);
+    setFull(false);
+  }, []);
+
+  const enter = useCallback(async () => {
+    const root = rootRef.current;
+    if (!root) return;
+    if (root.requestFullscreen) {
+      try {
+        await root.requestFullscreen();
+        setFallback(false);
+        return;
+      } catch { /* overlay below */ }
+    }
+    setFallback(true);
+    setFull(true);
+  }, []);
+
+  const exit = useCallback(async () => {
+    const root = rootRef.current;
+    if (root && document.fullscreenElement === root) {
+      try { await document.exitFullscreen(); } catch { /* still close the overlay */ }
+    }
+    leave();
+  }, [leave]);
+
+  useEffect(() => {
+    const sync = () => {
+      const on = document.fullscreenElement === rootRef.current;
+      setFull(on || fallback);
+      if (on) setFallback(false);
+    };
+    document.addEventListener("fullscreenchange", sync);
+    return () => document.removeEventListener("fullscreenchange", sync);
+  }, [fallback]);
+
+  useEffect(() => {
+    if (!fallback) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      leave();
+    };
+    window.addEventListener("keydown", onEsc, true);
+    return () => window.removeEventListener("keydown", onEsc, true);
+  }, [fallback, leave]);
+
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!full || !root) return;
+    const measure = () => {
+      const box = root.getBoundingClientRect();
+      const bar = barRef.current?.getBoundingClientRect().height ?? 0;
+      setStage({ width: box.width, height: Math.max(0, box.height - bar) });
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, [full]);
+
+  // Same chrome as the buttons in index.tsx. This plugin has no token file.
+  const chrome: CSSProperties = {
+    padding: "7px 14px",
+    borderRadius: 6,
+    border: "1px solid rgba(127,127,127,.35)",
+    background: "transparent",
+    color: "inherit",
+    font: "inherit",
+    cursor: "pointer",
+    whiteSpace: "nowrap",
+  };
+  const primary: CSSProperties = { background: "#2f6fed", borderColor: "#2f6fed", color: "#fff" };
+  const fitted = full && stage.width > 0 && stage.height > 0 ? fitFrame(stage, frame) : null;
+
   return (
-    <canvas
-      ref={canvasRef}
-      width={1280}
-      height={800}
-      // At most its real size, centred: a popup (a 500px sign-in window) shows as a window, not stretched.
-      style={{ display: "block", width: "100%", maxWidth: frameWidth, height: "auto", margin: "0 auto", background: "#fff", cursor: driving ? "default" : "not-allowed" }}
-      {...(driving ? { onMouseDown: onMouse("pressed"), onMouseUp: onMouse("released"), onMouseMove: onMouse("moved"), onContextMenu: (e: React.MouseEvent) => e.preventDefault() } : {})}
-      aria-label={driving ? "The agent's computer. You have control: click and type here." : "The agent's computer, live"}
-    />
+    <div
+      ref={rootRef}
+      className={full ? "bg-background text-foreground" : undefined}
+      style={full
+        ? {
+            position: fallback ? "fixed" : "relative",
+            inset: fallback ? 0 : undefined,
+            zIndex: fallback ? 2000 : undefined,
+            width: "100%",
+            height: "100%",
+            display: "flex",
+            flexDirection: "column",
+            boxSizing: "border-box",
+          }
+        : { position: "relative" }}
+    >
+      <div
+        ref={barRef}
+        style={full
+          ? { display: "flex", justifyContent: "flex-end", gap: 8, padding: 8 }
+          : { display: "flex", justifyContent: "flex-end", gap: 8, position: "absolute", top: 8, right: 8, zIndex: 2 }}
+      >
+        {full ? (
+          <button type="button" style={{ ...chrome, ...primary }} onClick={() => void exit()}>Exit full screen</button>
+        ) : (
+          <button type="button" style={chrome} aria-label="Full screen" onClick={() => void enter()}>Full screen</button>
+        )}
+      </div>
+      <div style={full ? { flex: 1, minHeight: 0, width: "100%", display: "flex", alignItems: "center", justifyContent: "center" } : undefined}>
+        <canvas
+          ref={canvasRef}
+          width={frame.width}
+          height={frame.height}
+          style={fitted
+            ? { display: "block", width: fitted.width, height: fitted.height, background: "#fff", cursor: driving ? "default" : "not-allowed" }
+            : { display: "block", width: "100%", maxWidth: frame.width, height: "auto", margin: "0 auto", background: "#fff", cursor: driving ? "default" : "not-allowed" }}
+          {...(driving ? { onMouseDown: onMouse("pressed"), onMouseUp: onMouse("released"), onMouseMove: onMouse("moved"), onContextMenu: (e: React.MouseEvent) => e.preventDefault() } : {})}
+          aria-label={driving ? "The agent's computer. You have control: click and type here." : "The agent's computer, live"}
+        />
+      </div>
+    </div>
   );
 }
