@@ -3,6 +3,11 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties, type Reac
 import { LiveScreen } from "./live-screen.tsx";
 import { usePluginAction, usePluginData, type PluginPageProps, type PluginSettingsPageProps, type PluginSidebarProps } from "@paperclipai/plugin-sdk/ui";
 
+function vaultSecretKey(site: string) {
+  const norm = site.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 80);
+  return `AGENT_COMPUTER_LOGIN_${norm || "SITE"}`;
+}
+
 const PLUGIN = "agent-computer"; // the manifest id
 type Config = Record<string, unknown>;
 interface Secret { id: string; name: string | null; key: string | null; status?: string; deletedAt?: string | null }
@@ -530,6 +535,9 @@ function LiveView({ companyId, agentId, autoTake = false }: { companyId: string;
   const state = usePluginAction("state");
   const control = usePluginAction("control");
   const secret = usePluginAction("secret");
+  const vaultDismiss = usePluginAction("vault-dismiss");
+  const vaultNever = usePluginAction("vault-never");
+  const vaultSaveMeta = usePluginAction("vault-save");
   const goto = usePluginAction("goto");
   const history = usePluginAction("history");
   const tab = usePluginAction("tab");
@@ -538,6 +546,7 @@ function LiveView({ companyId, agentId, autoTake = false }: { companyId: string;
   const [view, setView] = useState<{ control: Control | null; tabs: Tab[]; url: string | null; title: string | null } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [password, setPassword] = useState("");
+  const [vaultOffer, setVaultOffer] = useState<{ site: string; message: string } | null>(null);
   const [address, setAddress] = useState<string | null>(null); // null: follow the page
   const [busy, setBusy] = useState(false);
   const [flash, setFlash] = useState<string | null>(null);
@@ -593,7 +602,36 @@ function LiveView({ companyId, agentId, autoTake = false }: { companyId: string;
           <div style={{ marginBottom: 8 }}><b>The agent needs your {c.secretWanted}</b>{url ? <> for <b>{(() => { try { return new URL(url).host; } catch { return url; } })()}</b></> : null}. Check that is the site you expect: it goes straight into the password field on that page, and the agent never sees it.</div>
           <div style={s.row}>
             <input style={{ ...s.input, maxWidth: 320 }} type="password" autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value)} placeholder={c.secretWanted} />
-            <button style={{ ...s.button, ...s.primary }} disabled={busy || !password} onClick={() => run(async () => { await secret({ companyId, agentId, text: password }); setPassword(""); }, "Entered.")}>Enter it</button>
+            <button style={{ ...s.button, ...s.primary }} disabled={busy || !password} onClick={() => run(async () => {
+              const r = await secret({ companyId, agentId, text: password }) as { vaultPrompt?: { site: string; message: string } };
+              if (r.vaultPrompt) setVaultOffer(r.vaultPrompt);
+              else setPassword("");
+            }, "Entered.")}>Enter it</button>
+          </div>
+        </div>
+      ) : null}
+      {vaultOffer ? (
+        <div style={s.warn}>
+          <div style={{ marginBottom: 8 }}><b>{vaultOffer.message}</b> Site: <b>{vaultOffer.site}</b>. Saving stores the password in Paperclip’s encrypted company secrets; only agents you grant can fill it server-side.</div>
+          <div style={s.row}>
+            <button style={{ ...s.button, ...s.primary }} disabled={busy || !password} onClick={() => run(async () => {
+              const key = vaultSecretKey(vaultOffer.site);
+              const body = { key, name: `Agent computer login (${vaultOffer.site})`, value: password, scope: "company" };
+              const existing = (await api<Secret[]>(`/api/companies/${companyId}/secrets`).catch(() => [] as Secret[]))
+                .find((x) => x.key === key && !x.deletedAt);
+              let secretId: string;
+              if (existing) {
+                await api(`/api/secrets/${existing.id}/rotate`, { method: "POST", body: JSON.stringify({ value: password }) });
+                secretId = existing.id;
+              } else {
+                secretId = (await api<{ id: string }>(`/api/companies/${companyId}/secrets`, { method: "POST", body: JSON.stringify(body) })).id;
+              }
+              await vaultSaveMeta({ companyId, agentId, secretId });
+              setPassword("");
+              setVaultOffer(null);
+            }, "Saved to vault.")}>Save</button>
+            <button style={s.button} disabled={busy} onClick={() => run(async () => { await vaultDismiss({ companyId, agentId }); setPassword(""); setVaultOffer(null); })}>Not now</button>
+            <button style={s.button} disabled={busy} onClick={() => run(async () => { await vaultNever({ companyId, agentId }); setPassword(""); setVaultOffer(null); }, "Won't ask again for this site.")}>Never for this site</button>
           </div>
         </div>
       ) : null}

@@ -7,6 +7,22 @@ import { addressFor, checkProxy, Computer, egressFor, gatewayFor, type ProxyChec
 import { HELP } from "./help.ts";
 import { detached } from "./detach.ts";
 import { abandoned, Leases, mayUse, proxyChoice, safeUrl, sharedComputers, summarize, type Demonstration, type SharedComputer, type Step } from "./learning.ts";
+import {
+  appendAudit,
+  emptyVault,
+  entryForSite,
+  agentMayFill,
+  getPending,
+  normalizeSite,
+  secretRef,
+  shouldOfferVault,
+  upsertEntry,
+  VAULT_STATE_KEY,
+  withoutPending,
+  withNever,
+  withPending,
+  type VaultState,
+} from "./vault.ts";
 
 let ctx: PluginContext;
 
@@ -372,6 +388,26 @@ async function copyLoginRoute(companyId: string, t: Tenant, agentId: string, inp
   return { status: 200, body: { copied: cookies, from: from.label, to: to.label, note: cookies ? `Use it with "computer": "${to.label}" (or your own, if that was the destination).` : "No sign-in cookies were found for those sites in the source computer." } };
 }
 
+/** Fill a password field from the company vault; the agent never receives the secret value. */
+async function vaultFillRoute(companyId: string, t: Tenant, agentId: string, input: Record<string, unknown>): Promise<{ status: number; body: unknown }> {
+  const agent = await ctx.agents.get(agentId, companyId).catch(() => null);
+  const who: Who = { kind: "agent", agentId, name: agent?.name ?? "An agent" };
+  const site = normalizeSite(String(input.site ?? ""));
+  if (!site) return { status: 400, body: { error: "site is required (a host or page URL)." } };
+  const to = await destination(companyId, t, String(input.computer ?? "me"), who, [site]);
+  if (typeof to === "string") return { status: 400, body: { error: to } };
+  const vault = await readVault(companyId);
+  const entry = entryForSite(vault, site);
+  if (!entry) return { status: 404, body: { error: `No vault login for ${site}.` } };
+  if (!agentMayFill(entry, agentId)) return { status: 403, body: { error: "This agent is not granted that vault login." } };
+  const value = await ctx.secrets.resolve(secretRef(entry.secretId), { companyId, configPath: `vault.${entry.site}` })
+    .catch((err) => { ctx.logger.warn("vault fill: secret not readable", { companyId, site, err: errText(err) }); return ""; });
+  if (!value) return { status: 502, body: { error: "The vault secret could not be read." } };
+  const r = await t.computer.call<{ supplied?: boolean }>(to.bot, "POST", "/human/secret", { text: value }, 30_000);
+  await writeVault(companyId, appendAudit(vault, { actor: who.name, action: "fill", site, agentId }));
+  return { status: 200, body: { filled: r.supplied === true, site, computer: to.label } };
+}
+
 /** The /pc/shares routes, for agents. */
 async function shareRoutes(companyId: string, t: Tenant, agentId: string, routeKey: string, params: Record<string, string>, input: Record<string, unknown>): Promise<{ status: number; body: unknown }> {
   const find = async () => (await listShares(companyId)).find((x) => namesShare(x, String(params.share ?? "")));
@@ -446,6 +482,11 @@ const store = (companyId: string) => {
     set: (k: string, v: unknown) => ctx.state.set(key(k), v),
   };
 };
+
+const readVault = async (companyId: string): Promise<VaultState> => (await store(companyId).get<VaultState>(VAULT_STATE_KEY)) ?? emptyVault();
+const writeVault = (companyId: string, vault: VaultState) => store(companyId).set(VAULT_STATE_KEY, vault);
+const vaultActor = (context: { actor: { userId?: string; id?: string } }) =>
+  (context.actor as { userId?: string; id?: string }).userId ?? (context.actor as { id?: string }).id ?? "A team member";
 
 async function ensureSkill(companyId: string): Promise<string | null> {
   let r = await ctx.skills.managed.reconcile("computer", companyId);
@@ -766,10 +807,67 @@ const plugin = definePlugin({
     // A password for the field the agent pointed at. Typed into the page and dropped: never logged, stored or returned.
     ctx.actions.register("secret", async (params, context) => {
       person(context);
-      const { t, bot } = await forTab(params);
+      const { t, bot, companyId } = await forTab(params);
       if (typeof params.text !== "string" || !params.text) throw new Error("Type the value first.");
+      const [control, tabs] = await Promise.all([
+        t.computer.call<{ secretWanted?: string }>(bot, "GET", "/control", undefined, 10_000).catch(() => null),
+        t.computer.call<{ tabs?: { url: string; active: boolean }[] }>(bot, "GET", "/tabs", undefined, 15_000).then((x) => x.tabs ?? []).catch(() => []),
+      ]);
+      const active = tabs.find((x) => x.active);
       const r = await t.computer.call<{ supplied?: boolean; characters?: number }>(bot, "POST", "/human/secret", { text: params.text }, 30_000);
-      return { supplied: r.supplied === true, characters: r.characters };
+      const pageUrl = active?.url ?? "";
+      const site = pageUrl ? normalizeSite(pageUrl) : null;
+      const secretKind = control?.secretWanted ?? "password";
+      let vaultPrompt: { site: string; message: string } | null = null;
+      if (r.supplied === true && site && shouldOfferVault(await readVault(companyId), site, secretKind)) {
+        const vault = withPending(await readVault(companyId), bot, { site, pageUrl, secretKind, at: Date.now() });
+        await writeVault(companyId, vault);
+        vaultPrompt = { site, message: "Save this login to the vault so other agents can use it?" };
+      }
+      return { supplied: r.supplied === true, characters: r.characters, vaultPrompt };
+    });
+    ctx.actions.register("vault-dismiss", async (params, context) => {
+      person(context);
+      const { companyId, bot } = await forTab(params);
+      let state = await readVault(companyId);
+      const pending = getPending(state, bot);
+      if (!pending) return { ok: true };
+      state = appendAudit(withoutPending(state, bot), { actor: vaultActor(context), action: "dismiss", site: pending.site });
+      await writeVault(companyId, state);
+      return { ok: true };
+    });
+    ctx.actions.register("vault-never", async (params, context) => {
+      person(context);
+      const { companyId, bot } = await forTab(params);
+      const pending = getPending(await readVault(companyId), bot);
+      if (!pending) throw new Error("No vault prompt is open for this computer.");
+      const actor = vaultActor(context);
+      let state = withNever(withoutPending(await readVault(companyId), bot), pending.site);
+      state = appendAudit(state, { actor, action: "never", site: pending.site });
+      await writeVault(companyId, state);
+      return { ok: true, site: pending.site };
+    });
+    ctx.actions.register("vault-save", async (params, context) => {
+      person(context);
+      const { companyId, bot } = await forTab(params);
+      const secretId = String(params.secretId ?? "").trim();
+      if (!secretId) throw new Error("Save the login as a Paperclip secret first.");
+      const pending = getPending(await readVault(companyId), bot);
+      if (!pending) throw new Error("No vault prompt is open for this computer.");
+      const grantAgentId = String(params.agentId ?? bot);
+      const actor = vaultActor(context);
+      let state = upsertEntry(await readVault(companyId), {
+        site: pending.site,
+        secretId,
+        label: pending.site,
+        grantAgentId,
+        createdBy: actor,
+      });
+      state = appendAudit(state, { actor, action: "save", site: pending.site, agentId: grantAgentId });
+      state = appendAudit(state, { actor, action: "grant", site: pending.site, agentId: grantAgentId });
+      state = withoutPending(state, bot);
+      await writeVault(companyId, state);
+      return { ok: true, site: pending.site };
     });
   },
 
@@ -787,6 +885,10 @@ const plugin = definePlugin({
     const body = input.body && typeof input.body === "object" && !Array.isArray(input.body) ? (input.body as Record<string, unknown>) : {};
     if (input.routeKey === "copy-login") {
       const r = await copyLoginRoute(companyId, t, agentId, { ...query, ...body }).catch((err) => ({ status: 502, body: { error: errText(err) } }));
+      return { status: r.status, body: r.body };
+    }
+    if (input.routeKey === "vault-fill") {
+      const r = await vaultFillRoute(companyId, t, agentId, { ...query, ...body }).catch((err) => ({ status: 502, body: { error: errText(err) } }));
       return { status: r.status, body: r.body };
     }
     if (["shares", "create-share", "share", "end-share", "wait-share", "keep-share"].includes(input.routeKey)) {
