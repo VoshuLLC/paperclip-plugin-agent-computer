@@ -12,6 +12,7 @@ let ctx: PluginContext;
 
 declare const __BUILT_FOR_PAPERCLIP__: string;
 const BUILT_FOR = typeof __BUILT_FOR_PAPERCLIP__ === "string" ? __BUILT_FOR_PAPERCLIP__ : "";
+const DEFAULT_VIEWPORT = { width: 1280, height: 800 };
 /** Set when this server runs a different Paperclip than the plugin was built and tested against. */
 let versionNote: string | null = null;
 
@@ -689,6 +690,20 @@ const plugin = definePlugin({
       const exp = String(Math.floor(Date.now() / 1000) + 60);
       const sig = createHmac("sha256", t.ticketKey).update(`${bot}.${exp}.${mode}`).digest("hex");
       return { path: `/_computer/stream?agent=${bot}&exp=${exp}&mode=${mode}&sig=${sig}`, base: t.screenUrl || null };
+    });
+    // Match the live screencast to the viewer's fullscreen stage (restored when size is null).
+    ctx.actions.register("stream-viewport", async (params, context) => {
+      person(context);
+      const { t, bot } = await forTab(params);
+      const width = Number(params.width);
+      const height = Number(params.height);
+      if (params.restore || params.width == null || params.height == null) {
+        return t.computer.call(bot, "POST", "/viewport", DEFAULT_VIEWPORT);
+      }
+      if (!(width > 0 && height > 0 && width <= 3840 && height <= 2160)) {
+        throw new Error("width and height must be positive and within 3840×2160.");
+      }
+      return t.computer.call(bot, "POST", "/viewport", { width: Math.round(width), height: Math.round(height) });
     });
     // The browser chrome: address bar, back, forward, reload and tabs. They act as the person, so a
     // person who does not hold the browser yet takes it first, as they would to click on the page.

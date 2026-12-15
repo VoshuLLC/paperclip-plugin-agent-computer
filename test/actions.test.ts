@@ -54,6 +54,18 @@ test("click and type pass the ref and snapshot; a stale ref says to look again",
   assert.deepEqual(f.calls[1].body, { ref: "e4", snapshotId: 3, text: "hello", submit: true });
 });
 
+test("look lists items from snapshot elements", async () => {
+  const f = fake((p) =>
+    [200, p === "/snapshot" ? { snapshotId: 7, elements: [{ ref: "e1", role: "textbox", name: "Search Facebook" }], truncated: false } : {}],
+  );
+  const r = await handle(deps(f.computer), "a", "look", {});
+  assert.equal(r.status, 200);
+  const body = r.body as { items: { ref: string }[]; elements: { ref: string }[] };
+  assert.equal(body.items.length, 1);
+  assert.equal(body.items[0].ref, "e1");
+  assert.equal(body.elements.length, 1);
+});
+
 test("while a person has the browser the agent is told to wait", async () => {
   const f = fake(() => [409, { error: "A person has control.", humanHasControl: true }]);
   const r = await handle(deps(f.computer), "a", "scroll", {});

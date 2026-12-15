@@ -534,6 +534,7 @@ function LiveView({ companyId, agentId, autoTake = false }: { companyId: string;
   const history = usePluginAction("history");
   const tab = usePluginAction("tab");
   const streamTicket = usePluginAction("stream-ticket");
+  const streamViewport = usePluginAction("stream-viewport");
   const [view, setView] = useState<{ control: Control | null; tabs: Tab[]; url: string | null; title: string | null } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [password, setPassword] = useState("");
@@ -557,6 +558,10 @@ function LiveView({ companyId, agentId, autoTake = false }: { companyId: string;
   }, [refresh]);
 
   const ticket = useCallback(async () => { const t = (await streamTicket({ companyId, agentId })) as { path: string; base: string | null }; return `${t.base ?? ""}${t.path}`; }, [companyId, agentId]);
+  const resizeCapture = useCallback(async (size: { width: number; height: number } | null) => {
+    if (size) await streamViewport({ companyId, agentId, width: size.width, height: size.height });
+    else await streamViewport({ companyId, agentId, restore: true });
+  }, [companyId, agentId, streamViewport]);
   const autoTook = useRef(false);
   useEffect(() => {
     const c = view?.control;
@@ -625,7 +630,7 @@ function LiveView({ companyId, agentId, autoTake = false }: { companyId: string;
           )}
         </div>
         <div style={{ position: "relative", background: "rgba(127,127,127,.18)" }}>
-          <LiveScreen ticket={ticket} driving={mine} onProblem={onProblem} />
+          <LiveScreen ticket={ticket} driving={mine} onProblem={onProblem} resizeCapture={resizeCapture} />
           {!url && !problem ? <div style={{ position: "absolute", inset: 0, display: "grid", placeItems: "center", color: "#666", fontSize: 14, pointerEvents: "none" }}>Nothing open yet. Type an address above (you take over), or wait for the agent.</div> : null}
         </div>
       </div>
