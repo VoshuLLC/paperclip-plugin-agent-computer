@@ -3,7 +3,7 @@
 // follows Chrome DevTools' InputModel.ts for the event translation. Differences: the socket goes
 // through the plugin's gateway with a short-lived ticket, and it is used for watching as well.
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
-import { fitFrame, pointerInFrame } from "./live-screen-layout";
+import { fittedCanvas, fullscreenRootBox, pointerInFrame } from "./live-screen-layout";
 
 /** CDP's modifier bits: Alt 1, Control 2, Shift 8. Command is sent as Control (the computer is Linux). */
 function modifierBits(e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }): number {
@@ -271,7 +271,9 @@ export function LiveScreen({ ticket, driving, onProblem }: Props) {
     const measure = () => {
       const box = root.getBoundingClientRect();
       const bar = barRef.current?.getBoundingClientRect().height ?? 0;
-      setStage({ width: box.width, height: Math.max(0, box.height - bar) });
+      const width = box.width > 0 ? box.width : window.innerWidth;
+      const height = box.height > 0 ? box.height : window.innerHeight;
+      setStage({ width, height: Math.max(0, height - bar) });
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -291,7 +293,7 @@ export function LiveScreen({ ticket, driving, onProblem }: Props) {
     whiteSpace: "nowrap",
   };
   const primary: CSSProperties = { background: "#2f6fed", borderColor: "#2f6fed", color: "#fff" };
-  const fitted = full && stage.width > 0 && stage.height > 0 ? fitFrame(stage, frame) : null;
+  const fitted = full ? fittedCanvas(stage, frame) : null;
 
   return (
     <div
@@ -299,11 +301,7 @@ export function LiveScreen({ ticket, driving, onProblem }: Props) {
       className={full ? "bg-background text-foreground" : undefined}
       style={full
         ? {
-            position: fallback ? "fixed" : "relative",
-            inset: fallback ? 0 : undefined,
-            zIndex: fallback ? 2000 : undefined,
-            width: "100%",
-            height: "100%",
+            ...fullscreenRootBox(fallback),
             display: "flex",
             flexDirection: "column",
             boxSizing: "border-box",

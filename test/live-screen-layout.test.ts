@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fitFrame, pointerInFrame } from "../src/ui/live-screen-layout.ts";
+import { fitFrame, fittedCanvas, fullscreenRootBox, pointerInFrame } from "../src/ui/live-screen-layout.ts";
 
 test("pointer maps the canvas box onto frame pixels", () => {
   const frame = { width: 1280, height: 800 };
@@ -32,6 +32,28 @@ test("fitFrame keeps aspect ratio and fits inside the viewport", () => {
   assert.equal(tall.width, 800);
   assert.ok(tall.height <= 2000);
   assert.equal(tall.width / tall.height, 1280 / 800);
+});
+
+test("fullscreen root is a definite viewport on the native path and the overlay path", () => {
+  for (const fallback of [false, true]) {
+    const box = fullscreenRootBox(fallback);
+    assert.equal(box.position, "fixed");
+    assert.equal(box.inset, 0);
+    assert.equal(box.width, "100vw");
+    assert.equal(box.height, "100vh");
+  }
+  assert.equal(fullscreenRootBox(true).zIndex, 2000);
+  assert.equal(fullscreenRootBox(false).zIndex, undefined);
+});
+
+test("a zero or late stage does not collapse the canvas", () => {
+  const frame = { width: 1280, height: 800 };
+  assert.equal(fittedCanvas({ width: 0, height: 0 }, frame), null);
+  assert.equal(fittedCanvas({ width: 1366, height: 0 }, frame), null);
+  const late = fittedCanvas({ width: 1366, height: 700 }, frame);
+  assert.ok(late);
+  assert.ok(late.width > 0 && late.height > 0);
+  assert.equal(late.width / late.height, 1280 / 800);
 });
 
 test("fitFrame returns nothing for an empty viewport or frame", () => {
