@@ -341,11 +341,11 @@ export function LiveScreen({ ticket, driving, onProblem, resizeCapture }: Props)
           <button type="button" style={chrome} aria-label="Full screen" onClick={() => void enter()}>Full screen</button>
         )}
       </div>
-      <div style={full ? { flex: 1, minHeight: 0, width: "100%", display: "flex", alignItems: "center", justifyContent: "center" } : undefined}>
+      <div style={full ? { flex: 1, minHeight: 0, width: "100%", display: "flex", alignItems: "center", justifyContent: "center", overflow: "hidden" } : undefined}>
         <canvas
           ref={canvasRef}
           style={fitted
-            ? { display: "block", width: fitted.width, height: fitted.height, background: "#fff", cursor: driving ? "default" : "not-allowed" }
+            ? { display: "block", width: fitted.width, height: fitted.height, maxWidth: "100%", maxHeight: "100%", flexShrink: 0, objectFit: "contain", imageRendering: "auto", background: "#fff", cursor: driving ? "default" : "not-allowed" }
             : { display: "block", width: "100%", maxWidth: frame.width, height: "auto", margin: "0 auto", background: "#fff", cursor: driving ? "default" : "not-allowed" }}
           {...(driving ? { onMouseDown: onMouse("pressed"), onMouseUp: onMouse("released"), onMouseMove: onMouse("moved"), onContextMenu: (e: React.MouseEvent) => e.preventDefault() } : {})}
           aria-label={driving ? "The agent's computer. You have control: click and type here." : "The agent's computer, live"}

@@ -57,15 +57,17 @@ export function fitFrame(viewport: Size, frame: Size): Size {
 }
 
 /**
- * Like fitFrame, but snaps to whole-number scale of the source frame so the browser
- * does not stretch JPEG tiles across fractional pixels (looks soft or warped).
+ * Like fitFrame, but snaps to a whole-number scale when the stage is large enough.
+ * A scale below 1 must still fit inside the stage. Forcing 1× there makes the
+ * canvas bigger than the screen, and the flex layout then squashes it.
  */
 export function integerFitFrame(viewport: Size, frame: Size): Size {
   if (!(viewport.width > 0 && viewport.height > 0 && frame.width > 0 && frame.height > 0)) {
     return { width: 0, height: 0 };
   }
   const scale = Math.min(viewport.width / frame.width, viewport.height / frame.height);
-  const whole = Math.max(1, Math.floor(scale));
+  if (scale < 1) return fitFrame(viewport, frame);
+  const whole = Math.floor(scale);
   return {
     width: frame.width * whole,
     height: frame.height * whole,

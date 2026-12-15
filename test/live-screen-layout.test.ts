@@ -62,6 +62,19 @@ test("integerFitFrame keeps aspect ratio at a whole-number scale", () => {
   assert.equal(fit.width / fit.height, 1.6);
   assert.equal(fit.width % frame.width, 0);
   assert.equal(fit.height % frame.height, 0);
+  assert.ok(fit.width <= 2500 && fit.height <= 1400);
+});
+
+test("integerFitFrame downscales inside a smaller stage instead of overflowing", () => {
+  const frame = { width: 1280, height: 800 };
+  const stage = { width: 1366, height: 700 };
+  const fit = integerFitFrame(stage, frame);
+  assert.ok(fit.width <= stage.width);
+  assert.ok(fit.height <= stage.height);
+  assert.ok(fit.width < frame.width);
+  assert.ok(Math.abs(fit.width / fit.height - 1.6) < 0.02);
+  const painted = fittedCanvas(stage, frame, true);
+  assert.deepEqual(painted, fit);
 });
 
 test("preferredCaptureSize grows toward the stage within caps", () => {
