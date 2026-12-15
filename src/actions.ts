@@ -50,6 +50,16 @@ const WAIT_MS = 20_000; // under the host's 30 s limit for one call
 type Control = { holder?: string; requested?: boolean; secretWanted?: string };
 const settled = (c: Control) => c.holder === "bot" && !c.requested && !c.secretWanted;
 
+/** Agent-computer /snapshot returns `elements`; agent help and clients expect `items` too. */
+function normalizeSnapshot(body: unknown): Record<string, unknown> {
+  if (!body || typeof body !== "object") return (body ?? {}) as Record<string, unknown>;
+  const snap = { ...(body as Record<string, unknown>) };
+  const elements = Array.isArray(snap.elements) ? snap.elements : [];
+  const items = Array.isArray(snap.items) ? snap.items : [];
+  if (!items.length && elements.length) snap.items = elements;
+  return snap;
+}
+
 export async function handle(d: ActionDeps, agentId: string, routeKey: string, input: Record<string, unknown>): Promise<Result> {
   // Calls that are not about a browser.
   switch (routeKey) {
@@ -116,7 +126,7 @@ export async function handle(d: ActionDeps, agentId: string, routeKey: string, i
         break;
       }
       case "read": res = ok(await c.call(b.bot, "GET", "/read")); break;
-      case "look": res = ok(await act("/snapshot", {})); break;
+      case "look": res = ok(normalizeSnapshot(await act("/snapshot", {}))); break;
       case "click": {
         // By ref (from /look), or by position (x,y in /screenshot pixels) for a control /look cannot name.
         const x = num(input.x), y = num(input.y);
