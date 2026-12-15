@@ -1,0 +1,17 @@
+<!-- Test fixture only: not imported by plugin runtime. Used by test/vault-dummy-site.test.ts. -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Dummy login (agent computer vault E2E)</title>
+</head>
+<body>
+  <h1>Dummy login</h1>
+  <form id="login" action="/login" method="post">
+    <label>User <input name="user" autocomplete="username" /></label>
+    <label>Password <input name="password" type="password" autocomplete="current-password" /></label>
+    <button type="submit">Sign in</button>
+  </form>
+  <p>Use credentials dummy-user / dummy-pass-only-for-tests — never real passwords.</p>
+</body>
+</html>
